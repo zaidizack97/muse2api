@@ -3607,6 +3607,10 @@ async def _keepalive_loop():
         except Exception:
             pass
         try:
+            await asyncio.to_thread(engine.cleanup_idle_contexts)
+        except Exception:
+            pass
+        try:
             await run_keepalive_all(force=False)
         except Exception as e:  # noqa: BLE001
             log.error("【自动保活守护进程】轮询异常: %s", e)

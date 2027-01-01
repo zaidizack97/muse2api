@@ -426,6 +426,8 @@ class MuseEngine:
         self._local = threading.local()
         self._start_lock = threading.Lock()
         self._active_contexts: set[str] = set()
+        self._idle_context_seen: dict[str, float] = {}
+        self._last_idle_cleanup = 0.0
         self._contexts_lock = threading.Lock()
         self._proxy_relays: set[HTTPProxyRelay] = set()
         self._download_dirs: set[str] = set()
@@ -626,12 +628,74 @@ class MuseEngine:
                 self._download_dirs.discard(directory)
             local.download_dir = None
 
+
+    def cleanup_idle_contexts(self, limit=None, ttl=None, now=None, force=False):
+        """Dispose idle Chrome worker contexts beyond the limit.
+
+        A context owned by a running job (in _active_contexts) is never
+        touched. Unknown contexts are only disposed after they have been
+        seen idle for at least ttl seconds AND the idle count exceeds the
+        limit, oldest first. Returns the number disposed.
+        """
+        if not self.browser:
+            return 0
+        now = time.time() if now is None else now
+        if not force and now - getattr(self, "_last_idle_cleanup", 0.0) < 30:
+            return 0
+        self._last_idle_cleanup = now
+        if limit is None:
+            limit = int(getattr(self.cfg, "max_idle_contexts", 8))
+        if ttl is None:
+            ttl = int(getattr(self.cfg, "idle_context_ttl", 120))
+        try:
+            res = self.browser.send("Target.getBrowserContexts")
+        except Exception:
+            return 0
+        contexts = (res.get("result") or {}).get("browserContextIds") or []
+        with self._contexts_lock:
+            active = set(self._active_contexts)
+            seen = self._idle_context_seen
+            idle = [c for c in contexts if c and c not in active]
+            for c in idle:
+                seen.setdefault(c, now)
+            for c in list(seen):
+                if c not in idle:
+                    seen.pop(c, None)
+            excess = len(idle) - max(0, limit)
+            if excess <= 0:
+                return 0
+            candidates = sorted(
+                (c for c in idle if now - seen.get(c, now) >= ttl),
+                key=lambda c: seen.get(c, now))[:excess]
+        disposed = 0
+        for ctx_id in candidates:
+            # Re-check ownership right before disposing: a job may have
+            # claimed this context since the snapshot.
+            with self._contexts_lock:
+                if ctx_id in self._active_contexts:
+                    continue
+            try:
+                self.browser.send("Target.disposeBrowserContext",
+                                  {"browserContextId": ctx_id})
+                disposed += 1
+                with self._contexts_lock:
+                    self._idle_context_seen.pop(ctx_id, None)
+            except Exception:
+                pass
+        if disposed:
+            log.info("Idle Chrome worker cleanup: disposed %d idle context(s)", disposed)
+        return disposed
+
     def _open_page(self, proxy: dict | None = None):
         """Create an isolated account context; never fall back to shared cookies."""
         if not self.browser:
             error = MuseProxyError if proxy else MuseGenerationError
             raise error("浏览器未连接，无法创建独立账号会话；未回退共享标签页")
         page = None
+        try:
+            self.cleanup_idle_contexts()
+        except Exception:
+            pass
         try:
             if proxy:
                 relay = HTTPProxyRelay(proxy)
