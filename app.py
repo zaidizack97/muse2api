@@ -285,6 +285,68 @@ GEN_LOCK = ConcurrencyLock(limit=CFG.max_concurrency)
 ACCOUNT_POOL = AccountPoolManager(store)
 IMAGE_TASK_LOCK = threading.Lock()
 QUEUE_POLICY = QueuePolicy(os.path.join(CFG.data_dir, "generation-queue.json"))
+
+# Pause-all-jobs gate (panel button). Persisted so a restart keeps the pause.
+_PAUSE_FILE = os.path.join(CFG.data_dir, "jobs-paused.json")
+JOBS_PAUSED = threading.Event()
+try:
+    if json.load(open(_PAUSE_FILE)).get("paused"):
+        JOBS_PAUSED.set()
+except Exception:
+    pass
+
+def _set_jobs_paused(paused: bool) -> bool:
+    if paused:
+        JOBS_PAUSED.set()
+    else:
+        JOBS_PAUSED.clear()
+    try:
+        os.makedirs(CFG.data_dir, exist_ok=True)
+        with open(_PAUSE_FILE, "w", encoding="utf-8") as f:
+            json.dump({"paused": paused, "at": int(time.time())}, f)
+    except Exception:
+        pass
+    log.warning("[Jobs] All jobs %s from panel", "PAUSED" if paused else "RESUMED")
+    return paused
+
+def _wait_if_paused(queue_timeout):
+    """Hold new jobs while paused; running jobs finish. Queue budget still applies."""
+    t0 = time.monotonic()
+    while JOBS_PAUSED.is_set():
+        if queue_timeout and time.monotonic() - t0 > queue_timeout:
+            raise MuseGenerationError("Jobs are paused from the panel; queue timeout reached")
+        time.sleep(0.5)
+    return time.monotonic() - t0
+
+# Automatic portable account backup: data/backups/accounts-*.json, keep last 14.
+def _write_account_backup() -> str:
+    folder = os.path.join(CFG.data_dir, "backups")
+    os.makedirs(folder, exist_ok=True)
+    name = time.strftime("accounts-%Y%m%d-%H%M%S.json")
+    path = os.path.join(folder, name)
+    payload = {"format": "muse2api-account-backup", "version": 1,
+               "exported_at": int(time.time()), "accounts": store.accounts}
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False)
+    os.replace(tmp, path)
+    try:
+        files = sorted(f for f in os.listdir(folder) if f.startswith("accounts-"))
+        for old in files[:-14]:
+            os.unlink(os.path.join(folder, old))
+    except Exception:
+        pass
+    return path
+
+def _auto_backup_loop():
+    while True:
+        try:
+            _write_account_backup()
+        except Exception as exc:
+            log.warning("Account auto-backup failed: %s", type(exc).__name__)
+        time.sleep(6 * 3600)
+
+threading.Thread(target=_auto_backup_loop, daemon=True, name="account-auto-backup").start()
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -1449,9 +1511,10 @@ def _run_generation(prompt: str, kind: str, timeout: int,
     if not any(a.get("enabled", True) and a.get("cookies") for a in store.accounts):
         raise MuseGenerationError("没有可用的生成账号，请检查账号池")
     queue_timeout = QUEUE_POLICY.settings()["queue_timeout"]
+    paused_wait = _wait_if_paused(queue_timeout)
     t0 = time.monotonic()
     acquired = GEN_LOCK.acquire(timeout=queue_timeout or None)
-    queued = time.monotonic() - t0
+    queued = paused_wait + (time.monotonic() - t0)
     _generation_callback(on_queue, queued)
     if not acquired:
         raise MuseGenerationError("排队时限已到，尚未开始生成；请稍后重试或调整独立排队时限")
@@ -2731,6 +2794,7 @@ def admin_status(_=Depends(auth)):
         "accounts": store.list_accounts(),
         "stats": store.stats(),
         "generation_queue": QUEUE_POLICY.settings(),
+        "jobs_paused": JOBS_PAUSED.is_set(),
         "tasks": store.list_tasks(20),
         "media_count": len(os.listdir(CFG.media_dir))
         if os.path.isdir(CFG.media_dir) else 0,
@@ -2746,6 +2810,43 @@ def admin_status(_=Depends(auth)):
 
 
 # ------------------------- 管理：账号池 -------------------------
+@app.post("/admin/jobs/pause")
+def pause_jobs(_=Depends(auth)):
+    return {"jobs_paused": _set_jobs_paused(True)}
+
+@app.post("/admin/jobs/resume")
+def resume_jobs(_=Depends(auth)):
+    return {"jobs_paused": _set_jobs_paused(False)}
+
+@app.get("/admin/backup/export")
+def export_backup(_=Depends(auth)):
+    """Portable account backup download (contains cookies - keep private)."""
+    path = _write_account_backup()
+    return FileResponse(path, media_type="application/json",
+                        filename=os.path.basename(path))
+
+@app.post("/admin/backup/import")
+def import_backup(payload: dict = Body(...), _=Depends(auth)):
+    """Restore accounts from a backup file. mode=merge (default) or replace."""
+    accounts = payload.get("accounts") if isinstance(payload, dict) else None
+    if not isinstance(accounts, list) or not accounts:
+        raise HTTPException(400, "Invalid backup: no accounts list")
+    mode = str(payload.get("mode") or "merge").lower()
+    _write_account_backup()  # safety snapshot before restore
+    with store._lock if hasattr(store, "_lock") else threading.Lock():
+        if mode == "replace":
+            store.accounts = accounts
+            added = len(accounts)
+        else:
+            have = {a.get("id") for a in store.accounts}
+            fresh = [a for a in accounts if a.get("id") not in have]
+            store.accounts.extend(fresh)
+            added = len(fresh)
+        from store import _write as _store_write
+        _store_write(CFG.accounts_file, store.accounts)
+    log.warning("[Backup] Imported %d accounts (mode=%s), total now %d", added, mode, len(store.accounts))
+    return {"imported": added, "total": len(store.accounts), "mode": mode}
+
 @app.get("/admin/accounts")
 def list_accounts(_=Depends(auth)):
     return {"accounts": store.list_accounts(), "stats": store.stats()}

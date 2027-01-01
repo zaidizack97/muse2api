@@ -646,6 +646,10 @@
       <span class="pill" id="pSvc"><span class="led"></span>服务 <b>—</b></span>
       <span class="pill" id="pAcc"><span class="led"></span>账号 <b>—</b></span>
       <span class="pill" id="pBr"><span class="led"></span>浏览器 <b>—</b></span>
+      <button class="ghost mini" id="btnPauseJobs" onclick="togglePauseJobs()" title="Pause or resume all generation jobs">Pause Jobs</button>
+      <button class="ghost mini" onclick="downloadBackup()" title="Download portable account backup (contains cookies, keep private)">Backup</button>
+      <button class="ghost mini" onclick="document.getElementById('restoreFile').click()" title="Restore accounts from a backup file">Restore</button>
+      <input type="file" id="restoreFile" accept=".json,application/json" style="display:none" onchange="restoreBackup(this)">
       <span class="live" id="live"><span class="led"></span>自动刷新</span>
       <span class="keybox" id="keyBox">
         <span class="lbl" id="keyLbl">API Key</span>
@@ -1564,10 +1568,7 @@ t = requests.post(<span class="s">"BASE/v1/videos"</span>, json={<span class="s"
  * 中文是源语言；英文通过下面的词典在渲染时替换（静态文本、动态插入的节点、alert/confirm/prompt）。
  * 新增中文文案时，请在 I18N_EN（整句）或 I18N_EN_PATTERNS（含变量）里补上英文。 */
 const LANG_STORE = 'muse2api_lang';
-const LANG = (() => {
-  try { const v = localStorage.getItem(LANG_STORE); if (v === 'zh' || v === 'en') return v; } catch (e) {}
-  return /^zh\b/i.test(navigator.language || '') ? 'zh' : 'en';
-})();
+const LANG = 'en';  // Fully English panel (Zaidi request): ignore stored/browser language.
 function setLang(v){
   try { localStorage.setItem(LANG_STORE, v); } catch (e) {}
   location.reload();
@@ -2675,7 +2676,7 @@ async function loadPool(){
         <td><label class="switch" title="${a.enabled ? '点击禁用' : '点击启用'}"><input type="checkbox" ${a.enabled ? 'checked' : ''} onchange="toggleAcc('${a.id}', this.checked)"><span class="slider"></span></label></td>
         <td class="mono">${a.cookie_count}</td>
         <td class="mono" title="${a.last_used ? fmtTime(a.last_used) : ''}">${ago(a.last_used)}</td>
-        <td class="mono ellip" title="${esc(a.note||'')}"><div class="note-ellip" title="${esc(a.note||'')}">${esc(a.note || '—')}</div></td>
+        <td class="mono ellip" title="${esc((a.error_log||[]).slice(-5).map(e=>new Date(e.at*1000).toLocaleString()+' ['+e.category+'] '+e.message).join('\n') || a.note || '')}"><div class="note-ellip">${esc(a.note || '—')}${a.error_count ? ` <span class="badge bad" title="Errors logged for this account">Errors: ${a.error_count}</span>` : ''}${a.last_error ? `<div>${esc(a.last_error)}</div>` : ''}</div></td>
         <td><div class="acts">
           <button class="ghost mini act-btn" onclick="testAcc('${a.id}')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg><span>测试</span></button>
           <button class="ghost mini act-btn" onclick="keepaliveOne('${a.id}')" title="静默刷新会话令牌与有效期"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg><span>保活</span></button>
@@ -3585,7 +3586,7 @@ function taskDuration(task) {
 async function loadStatus(){
   try{
     const d = await api('/admin/status');
-    renderGenerationQueue(d.generation_queue, d.config);
+    renderGenerationQueue(d.generation_queue, d.config); jobsPaused=!!d.jobs_paused; renderPauseButton();
     $('pSvc').className = 'pill on';
     $('pSvc').innerHTML = '<span class="led"></span>服务 <b>正常</b>';
     $('pBr').className = 'pill ' + (d.browser_running ? 'on' : 'off');
@@ -3603,6 +3604,25 @@ async function loadStatus(){
   }
 }
 
+let jobsPaused=false;
+function renderPauseButton(){ const b=$('btnPauseJobs'); if(b){ b.textContent=jobsPaused?'Resume Jobs':'Pause Jobs'; b.style.color=jobsPaused?'#e5484d':''; } }
+async function togglePauseJobs(){
+  try{ const d=await api(jobsPaused?'/admin/jobs/resume':'/admin/jobs/pause',{method:'POST'}); jobsPaused=!!d.jobs_paused; renderPauseButton(); toast(jobsPaused?'All jobs paused':'Jobs resumed','ok'); }
+  catch(e){ toast(e.message,'bad'); }
+}
+async function downloadBackup(){
+  try{ const r=await fetch('/admin/backup/export',{headers:{Authorization:'Bearer '+KEY}}); if(!r.ok) throw new Error('Backup failed '+r.status);
+    const blob=await r.blob(); const a=document.createElement('a'); a.href=URL.createObjectURL(blob);
+    a.download='muse2api-accounts-backup.json'; a.click(); URL.revokeObjectURL(a.href); toast('Account backup downloaded - keep it private','ok'); }
+  catch(e){ toast(e.message,'bad'); }
+}
+async function restoreBackup(input){
+  const file=input.files[0]; input.value=''; if(!file) return;
+  if(!confirm('Restore accounts from this backup? Existing accounts are kept (merge) and a safety backup is made first.')) return;
+  try{ const payload=JSON.parse(await file.text()); const d=await api('/admin/backup/import',{method:'POST',body:JSON.stringify(payload)});
+    toast(`Restored ${d.imported} accounts, total ${d.total}`,'ok'); refreshAll(); }
+  catch(e){ toast(e.message,'bad'); }
+}
 function refreshAll(){ loadStatus(); loadPool(); loadApikey(); loadRepoStatus(false); }
 
 refreshAll();

@@ -143,7 +143,7 @@ function taskDuration(task) {
 async function loadStatus(){
   try{
     const d = await api('/admin/status');
-    renderGenerationQueue(d.generation_queue, d.config);
+    renderGenerationQueue(d.generation_queue, d.config); jobsPaused=!!d.jobs_paused; renderPauseButton();
     $('pSvc').className = 'pill on';
     $('pSvc').innerHTML = '<span class="led"></span>服务 <b>正常</b>';
     $('pBr').className = 'pill ' + (d.browser_running ? 'on' : 'off');
@@ -161,6 +161,25 @@ async function loadStatus(){
   }
 }
 
+let jobsPaused=false;
+function renderPauseButton(){ const b=$('btnPauseJobs'); if(b){ b.textContent=jobsPaused?'Resume Jobs':'Pause Jobs'; b.style.color=jobsPaused?'#e5484d':''; } }
+async function togglePauseJobs(){
+  try{ const d=await api(jobsPaused?'/admin/jobs/resume':'/admin/jobs/pause',{method:'POST'}); jobsPaused=!!d.jobs_paused; renderPauseButton(); toast(jobsPaused?'All jobs paused':'Jobs resumed','ok'); }
+  catch(e){ toast(e.message,'bad'); }
+}
+async function downloadBackup(){
+  try{ const r=await fetch('/admin/backup/export',{headers:{Authorization:'Bearer '+KEY}}); if(!r.ok) throw new Error('Backup failed '+r.status);
+    const blob=await r.blob(); const a=document.createElement('a'); a.href=URL.createObjectURL(blob);
+    a.download='muse2api-accounts-backup.json'; a.click(); URL.revokeObjectURL(a.href); toast('Account backup downloaded - keep it private','ok'); }
+  catch(e){ toast(e.message,'bad'); }
+}
+async function restoreBackup(input){
+  const file=input.files[0]; input.value=''; if(!file) return;
+  if(!confirm('Restore accounts from this backup? Existing accounts are kept (merge) and a safety backup is made first.')) return;
+  try{ const payload=JSON.parse(await file.text()); const d=await api('/admin/backup/import',{method:'POST',body:JSON.stringify(payload)});
+    toast(`Restored ${d.imported} accounts, total ${d.total}`,'ok'); refreshAll(); }
+  catch(e){ toast(e.message,'bad'); }
+}
 function refreshAll(){ loadStatus(); loadPool(); loadApikey(); loadRepoStatus(false); }
 
 refreshAll();
