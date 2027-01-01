@@ -2861,6 +2861,80 @@ class MuseEngine:
         return '';
     })()"""
 
+    # Safe upload diagnostics: counts and allowlisted UI labels only.
+    # Never collect file names, paths, prompt/message text, src URLs or cookies.
+    _UPLOAD_DIAG_JS = "(function(){" + _COMPOSER_ROOTS_JS + """
+        var bubble = '[class*=chat-user-bubble], [class*="group/msg"], [class*=hatch-chat-groupable-bubble]';
+        var roots = __composerRoots();
+        function inRoots(el){ return roots.some(function(r){ return r.contains(el); }); }
+        var allInputs = Array.from(document.querySelectorAll('input[type="file"]'));
+        var inputs = allInputs.filter(function(x){ return !x.closest(bubble); });
+        var labelRx = /remove|delete|attach|upload|add\\s*(?:file|image|photo|media)|移除|删除|附件|上传/i;
+        var labels = {};
+        Array.from(document.querySelectorAll('button,[role="button"]')).forEach(function(b){
+            if (b.closest(bubble)) return;
+            var al = (b.getAttribute('aria-label') || '').slice(0, 60);
+            var tid = (b.getAttribute('data-testid') || '').slice(0, 60);
+            [al, tid].forEach(function(v){
+                if (v && labelRx.test(v)) labels[v] = (labels[v] || 0) + 1;
+            });
+        });
+        var atts = Array.from(document.querySelectorAll(
+            '[data-testid^="hatch-chat-attachment-presentation-"]'));
+        return JSON.stringify({
+            textareas: document.querySelectorAll('textarea').length,
+            composer_roots: roots.length,
+            file_inputs_total: allInputs.length,
+            file_inputs_non_history: inputs.length,
+            file_inputs_in_composer: inputs.filter(inRoots).length,
+            inputs: inputs.slice(0, 8).map(function(x){
+                return {
+                    accept: (x.getAttribute('accept') || '').slice(0, 80),
+                    multiple: !!x.multiple,
+                    disabled: !!x.disabled,
+                    in_composer: inRoots(x),
+                    files_held: x.files ? x.files.length : 0
+                };
+            }),
+            attachment_nodes_total: atts.length,
+            attachment_nodes_in_composer: atts.filter(function(a){
+                return inRoots(a) && !a.closest(bubble);
+            }).length,
+            attachment_testids: atts.slice(0, 8).map(function(a){
+                return (a.getAttribute('data-testid') || '').slice(0, 60);
+            }),
+            ui_labels: labels
+        });
+    })()"""
+
+    def _log_upload_diagnostics(self, stage: str, expected: int | None = None):
+        """Log a sanitized snapshot explaining an upload-confirmation failure."""
+        try:
+            raw = self.page.js(self._UPLOAD_DIAG_JS)
+            info = json.loads(raw) if isinstance(raw, str) else {}
+            if not isinstance(info, dict):
+                info = {}
+            # Re-allowlist on the Python side too: only known keys, capped sizes.
+            safe = {k: info.get(k) for k in (
+                "textareas", "composer_roots", "file_inputs_total",
+                "file_inputs_non_history", "file_inputs_in_composer",
+                "attachment_nodes_total", "attachment_nodes_in_composer")}
+            safe["inputs"] = [
+                {k: item.get(k) for k in
+                 ("accept", "multiple", "disabled", "in_composer", "files_held")}
+                for item in (info.get("inputs") or [])[:8]
+                if isinstance(item, dict)]
+            safe["attachment_testids"] = [
+                str(v)[:60] for v in (info.get("attachment_testids") or [])[:8]]
+            labels = info.get("ui_labels") or {}
+            safe["ui_labels"] = {
+                str(k)[:60]: v for k, v in list(labels.items())[:20]} \
+                if isinstance(labels, dict) else {}
+            log.warning("upload-diag stage=%s expected=%s %s",
+                        stage, expected, json.dumps(safe, ensure_ascii=False))
+        except Exception:  # noqa: BLE001 - diagnostics must never mask the real error
+            log.warning("upload-diag stage=%s expected=%s unavailable", stage, expected)
+
     def _read_composer_alert(self) -> str:
         try:
             val = self.page.js(self._COMPOSER_ALERT_JS)
@@ -2913,6 +2987,7 @@ class MuseEngine:
                 break
             time.sleep(0.5)
         if not object_id:
+            self._log_upload_diagnostics("no-file-input")
             raise MuseGenerationError("找不到上传控件，已停止生成")
         self.page.send("DOM.setFileInputFiles",
                        {"files": paths, "objectId": object_id}, timeout=60)
@@ -3014,6 +3089,7 @@ class MuseEngine:
                             raise MuseGenerationError("附加参考素材失败，已停止生成") from e
                     time.sleep(0.3)
                 else:
+                    self._log_upload_diagnostics("unconfirmed", expected)
                     raise MuseGenerationError(
                         f"参考素材上传未确认（{attached_count}/{len(file_paths)}），已停止生成")
                 if expected < len(file_paths):

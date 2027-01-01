@@ -124,3 +124,28 @@ with tempfile.TemporaryDirectory() as home:
     assert len(upload2["hashes"]) == 2
     assert set(Path(home).iterdir()) == before
     print("PASS: multi-file uploads confirm sequentially and retry a dropped attachment")
+
+    # Upload diagnostics: allowlisted keys only, personal fields dropped.
+    import json as _json
+    payload = _json.dumps({
+        "textareas": 1, "composer_roots": 4, "file_inputs_total": 2,
+        "file_inputs_non_history": 1, "file_inputs_in_composer": 0,
+        "attachment_nodes_total": 3, "attachment_nodes_in_composer": 0,
+        "inputs": [{"accept": "image/*", "multiple": True, "disabled": False,
+                    "in_composer": False, "files_held": 1,
+                    "name": "secret-photo.jpg", "path": "C:/Users/x/secret.jpg"}],
+        "attachment_testids": ["hatch-chat-attachment-presentation-image"],
+        "ui_labels": {"Remove attachment": 1},
+        "prompt": "private prompt", "cookies": "secret",
+    })
+    engine.page = SimpleNamespace(js=lambda script: payload)
+    with patch("engine.log") as fake_log:
+        engine._log_upload_diagnostics("unconfirmed", 1)
+    logged = fake_log.warning.call_args[0][3]
+    assert "secret" not in logged and "private" not in logged, logged
+    assert '"files_held": 1' in logged and "Remove attachment" in logged
+    # Diagnostics failure must never raise.
+    engine.page = SimpleNamespace(js=disconnect)
+    with patch("engine.log"):
+        engine._log_upload_diagnostics("unconfirmed", 1)
+    print("PASS: upload diagnostics are sanitized and failure-proof")
