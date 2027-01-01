@@ -2796,26 +2796,48 @@ class MuseEngine:
     """
 
     _FILE_INPUT_JS = "(function(){" + _COMPOSER_ROOTS_JS + """
-        var inputs = Array.from(document.querySelectorAll('input[type="file"]'));
+        var bubble = '[class*=chat-user-bubble], [class*="group/msg"], [class*=hatch-chat-groupable-bubble]';
+        var inputs = Array.from(document.querySelectorAll('input[type="file"]'))
+            .filter(function(x){ return !x.closest(bubble); });
         var roots = __composerRoots();
         for (var r of roots) {
             var hit = inputs.find(function(x){ return r.contains(x); });
             if (hit) return hit;
         }
-        return null;
+        // UI variants may mount the uploader in a portal outside the composer
+        // root. Fall back only when the choice is unambiguous: a single
+        // non-history file input, or a single one accepting media.
+        if (inputs.length === 1) return inputs[0];
+        var media = inputs.filter(function(x){
+            return /image|video|audio|\\*/.test(x.getAttribute('accept') || '');
+        });
+        return media.length === 1 ? media[0] : null;
     })()"""
 
     _ATTACHED_COUNT_JS = "(function(){" + _COMPOSER_ROOTS_JS + """
-        var rx = /remove\\s*attachment|移除附件|删除附件/i;
+        var rx = /(?:remove|delete)\\s*(?:attachment|file|image|media)|移除附件|删除附件/i;
         var bubble = '[class*=chat-user-bubble], [class*="group/msg"], [class*=hatch-chat-groupable-bubble]';
         var roots = __composerRoots();
         for (var r of roots) {
-            var n = Array.from(r.querySelectorAll('button[aria-label]')).filter(function(b){
-                return rx.test(b.getAttribute('aria-label') || '') && !b.closest(bubble);
+            var n = Array.from(r.querySelectorAll('button')).filter(function(b){
+                var label = b.getAttribute('aria-label') || b.getAttribute('data-testid') || '';
+                return rx.test(label) && !b.closest(bubble);
             }).length;
             if (n) return n;
         }
         return 0;
+    })()"""
+
+    _INPUT_FILES_COUNT_JS = "(function(){" + _COMPOSER_ROOTS_JS + """
+        var bubble = '[class*=chat-user-bubble], [class*="group/msg"], [class*=hatch-chat-groupable-bubble]';
+        var inputs = Array.from(document.querySelectorAll('input[type="file"]'))
+            .filter(function(x){ return !x.closest(bubble); });
+        var roots = __composerRoots();
+        for (var r of roots) {
+            var hit = inputs.find(function(x){ return r.contains(x); });
+            if (hit) return hit.files ? hit.files.length : 0;
+        }
+        return inputs.length === 1 && inputs[0].files ? inputs[0].files.length : 0;
     })()"""
 
     _COMPOSER_ALERT_JS = "(function(){" + _COMPOSER_ROOTS_JS + """
@@ -2879,9 +2901,17 @@ class MuseEngine:
 
     def _set_input_files(self, paths: list[str]):
         """用 CDP 直接把磁盘文件交给上传控件（大视频不再经 base64 注入页面）。"""
-        res = self.page.send("Runtime.evaluate", {
-            "expression": self._FILE_INPUT_JS, "returnByValue": False})
-        object_id = (res.get("result", {}).get("result", {}) or {}).get("objectId")
+        # The composer/uploader may mount a moment after the thread reset;
+        # poll briefly instead of failing on the first lookup.
+        object_id = None
+        deadline = time.monotonic() + 10.0
+        while True:
+            res = self.page.send("Runtime.evaluate", {
+                "expression": self._FILE_INPUT_JS, "returnByValue": False})
+            object_id = (res.get("result", {}).get("result", {}) or {}).get("objectId")
+            if object_id or time.monotonic() >= deadline:
+                break
+            time.sleep(0.5)
         if not object_id:
             raise MuseGenerationError("找不到上传控件，已停止生成")
         self.page.send("DOM.setFileInputFiles",
@@ -2965,6 +2995,17 @@ class MuseEngine:
                             f"参考素材被 Muse 拒绝（{attached_count}/{len(file_paths)}）: {alert_text}")
                     if not retried and time.monotonic() >= retry_at:
                         retried = True
+                        # If the input still holds the file, the upload is
+                        # in flight (or attached but the remove-button
+                        # selector missed it); re-setting would duplicate
+                        # the reference, so keep waiting instead.
+                        try:
+                            held = int(self.page.js(self._INPUT_FILES_COUNT_JS) or 0)
+                        except Exception:
+                            held = 0
+                        if held:
+                            time.sleep(0.3)
+                            continue
                         try:
                             self._set_input_files([path])
                         except MuseGenerationError:

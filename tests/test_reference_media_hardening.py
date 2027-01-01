@@ -108,7 +108,10 @@ with tempfile.TemporaryDirectory() as home:
     def fake_sleep(sec):
         clock[0] += sec
     engine._set_input_files = seq_set_files
-    engine.page = SimpleNamespace(js=lambda script: mounted[0])
+    # Attached-count script reports mounted thumbnails; the input-files
+    # probe reports 0 because the dropped second file never stayed held.
+    engine.page = SimpleNamespace(
+        js=lambda script: 0 if ".files" in script else mounted[0])
     with patch("engine.time.monotonic", fake_monotonic), patch("engine.time.sleep", fake_sleep):
         upload2 = engine._attach_images([
             data_url("image/png", b"img-one"),
