@@ -129,7 +129,7 @@ async function loadPool(){
       $('poolBody').innerHTML = '<tr><td colspan="10" class="empty">还没有账号。去「获取 Cookie」页签按三步导入一个</td></tr>';
       return;
     }
-    $('poolBody').innerHTML = accounts.map(a => {
+    $('poolBody').innerHTML = accounts.map((a, i) => {
       const ok = a.ok;
       const badge = !a.enabled ? '<span class="badge mute">已禁用</span>'
                   : ok === true  ? '<span class="badge ok">● 可用</span>'
@@ -140,7 +140,7 @@ async function loadPool(){
                   : '';
       const miss = a.essential_ok ? '' : ' <span class="badge bad" title="缺少核心 cookie，无法生成">缺核心</span>';
       return `<tr>
-        <td><b>${esc(a.label)}</b><div class="mono ellip proxy-summary" title="${esc(a.proxy?.server || '默认网络')}">${esc(a.proxy?.server || '默认网络')}</div>${proxyStatus(a)}</td>
+        <td><b>${i + 1}. ${esc(a.label)}</b><div class="mono ellip proxy-summary" title="${esc(a.proxy?.server || '默认网络')}">${esc(a.proxy?.server || '默认网络')}</div>${proxyStatus(a)}</td>
         <td class="mono">${esc(a.id)}</td>
         <td>${badge}${cool}${miss}</td>
         <td>${expiryBadge(a)}</td>
