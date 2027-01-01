@@ -79,7 +79,11 @@ with tempfile.TemporaryDirectory() as home:
         else:
             raise AssertionError("expected a CDP exception")
     assert set(Path(home).iterdir()) == before
-    engine.page = SimpleNamespace(js=lambda script: 1)
+    count_calls = [0]
+    def baseline_then_attached(script):
+        count_calls[0] += 1
+        return 0 if count_calls[0] == 1 else 1
+    engine.page = SimpleNamespace(js=baseline_then_attached)
     with patch("engine.time.sleep", lambda value: None):
         upload = engine._attach_images([data_url("image/png", b"fixture")])
     assert Path(upload["dir"]).parent == Path(home)
@@ -124,6 +128,20 @@ with tempfile.TemporaryDirectory() as home:
     assert len(upload2["hashes"]) == 2
     assert set(Path(home).iterdir()) == before
     print("PASS: multi-file uploads confirm sequentially and retry a dropped attachment")
+
+    # Attachment preview may render outside the composer root: confirmation
+    # counts Remove/Delete labels page-wide, minus a pre-upload baseline so
+    # stale labels (log showed Remove attachment=2) are not the new file.
+    assert "document.querySelectorAll('button" in MuseEngine._ATTACHED_COUNT_JS
+    labels = [2]
+    engine._set_input_files = lambda paths: labels.__setitem__(0, 3)
+    engine.page = SimpleNamespace(
+        js=lambda script: 0 if ".files" in script else labels[0])
+    with patch("engine.time.sleep", lambda value: None):
+        upload3 = engine._attach_images([data_url("image/png", b"img-three")])
+    shutil.rmtree(upload3["dir"])
+    assert labels[0] == 3
+    print("PASS: page-wide attachment labels confirm above the pre-upload baseline")
 
     # Upload diagnostics: allowlisted keys only, personal fields dropped.
     import json as _json

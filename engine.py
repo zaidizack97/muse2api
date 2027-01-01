@@ -2814,18 +2814,19 @@ class MuseEngine:
         return media.length === 1 ? media[0] : null;
     })()"""
 
-    _ATTACHED_COUNT_JS = "(function(){" + _COMPOSER_ROOTS_JS + """
+    # Attachment previews may render in a portal outside the composer root
+    # (upload-diag: Remove attachment labels present page-wide while the
+    # composer-scoped count stayed 0), so count labels across the whole
+    # page, excluding history bubbles. Callers that confirm a fresh upload
+    # must subtract a baseline taken before setting files, so pre-existing
+    # attachments are never counted as the new one.
+    _ATTACHED_COUNT_JS = """(function(){
         var rx = /(?:remove|delete)\\s*(?:attachment|file|image|media)|移除附件|删除附件/i;
         var bubble = '[class*=chat-user-bubble], [class*="group/msg"], [class*=hatch-chat-groupable-bubble]';
-        var roots = __composerRoots();
-        for (var r of roots) {
-            var n = Array.from(r.querySelectorAll('button')).filter(function(b){
-                var label = b.getAttribute('aria-label') || b.getAttribute('data-testid') || '';
-                return rx.test(label) && !b.closest(bubble);
-            }).length;
-            if (n) return n;
-        }
-        return 0;
+        return Array.from(document.querySelectorAll('button,[role="button"]')).filter(function(b){
+            var label = b.getAttribute('aria-label') || b.getAttribute('data-testid') || '';
+            return rx.test(label) && !b.closest(bubble);
+        }).length;
     })()"""
 
     _INPUT_FILES_COUNT_JS = "(function(){" + _COMPOSER_ROOTS_JS + """
@@ -3046,6 +3047,12 @@ class MuseEngine:
             # Wait for each file to mount before feeding the next one so rapid consecutive
             # DOM.setFileInputFiles calls do not overwrite React's in-flight upload state.
             deadline = time.monotonic() + max(30.0, 15.0 * len(file_paths))
+            # Baseline page-wide remove-label count before any file is set:
+            # only labels above this baseline confirm the new attachments.
+            try:
+                baseline_count = int(self.page.js(self._ATTACHED_COUNT_JS) or 0)
+            except Exception:
+                baseline_count = 0
             attached_count = 0
             for expected, path in enumerate(file_paths, 1):
                 try:
@@ -3057,13 +3064,13 @@ class MuseEngine:
                 retry_at = time.monotonic() + 8.0
                 retried = False
                 while time.monotonic() < deadline:
-                    attached_count = int(self.page.js(self._ATTACHED_COUNT_JS) or 0)
+                    attached_count = max(0, int(self.page.js(self._ATTACHED_COUNT_JS) or 0) - baseline_count)
                     if attached_count >= expected:
                         break
                     alert_text = self._read_composer_alert()
                     if alert_text:
                         time.sleep(0.5)
-                        attached_count = int(self.page.js(self._ATTACHED_COUNT_JS) or 0)
+                        attached_count = max(0, int(self.page.js(self._ATTACHED_COUNT_JS) or 0) - baseline_count)
                         if attached_count >= expected:
                             break
                         raise MuseAttachmentRejectedError(
