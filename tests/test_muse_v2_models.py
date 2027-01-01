@@ -34,8 +34,8 @@ def main():
 
         # 2. duration 4–30 s
         assert [app.video_seconds(x) for x in (None, 0, 2, 4, 10, 25, 30, 45)] == [6, 6, 4, 4, 10, 25, 30, 30]
-        assert "时长严格为 25 秒" in app.build_video_prompt(V(prompt="x", duration=25, aspect_ratio="9:16"))
-        assert "时长严格为 30 秒" in app.build_video_prompt(V(prompt="x", duration=60))
+        assert "duration strictly 25 seconds" in app.build_video_prompt(V(prompt="x", duration=25, aspect_ratio="9:16"))
+        assert "duration strictly 30 seconds" in app.build_video_prompt(V(prompt="x", duration=60))
         print("PASS: duration clamps to 4–30 seconds")
 
         # 3. six aspect ratios
@@ -58,17 +58,17 @@ def main():
 
         # 4. official @Image1 / @Video1 / @Audio1 tags
         tags = app.build_video_prompt(V(prompt="@Image2 walks into @Image1", images=["a", "b"]), ["image", "image"])
-        assert "[图1] / @Image1 是第 1 个附件（图片）" in tags and "[图2] / @Image2 是第 2 个附件（图片）" in tags
-        assert "各图片的用途以下面的描述为准" in tags
+        assert "[Image1] / @Image1 is attachment #1 (image(s))" in tags and "[Image2] / @Image2 is attachment #2 (image(s))" in tags
+        assert "each image purpose and timing follows the description below" in tags
         mixed = app.build_video_prompt(V(prompt="x", images=["a"], videos=["v"], audios=["s"]),
                                        ["image", "video", "audio"])
-        assert "@Video1 是第 2 个附件（视频）" in mixed and "@Audio1 是第 3 个附件（音频）" in mixed
+        assert "@Video1 is attachment #2 (video(s))" in mixed and "@Audio1 is attachment #3 (audio file(s))" in mixed
         print("PASS: @Image/@Video/@Audio tags and legend")
 
         # 5. video_mode
         edit = app.build_video_prompt(V(prompt="make the dress red", videos=["v"], images=["i"], video_mode="edit"),
                                       ["video", "image"])
-        assert "do not continue it" in edit and "这是视频编辑任务" in edit
+        assert "do not continue it" in edit and "This is a video editing task" in edit
         extend = app.build_video_prompt(V(prompt="she walks away", videos=["v"], video_mode="extend"), ["video"])
         assert "Continue seamlessly from the end of @Video1" in extend
         plain = app.build_video_prompt(V(prompt="x", videos=["v"]), ["video"])
@@ -88,7 +88,7 @@ def main():
         assert app.default_video_timeout(25, 420) == 840
         assert app.default_video_timeout(30, 420) == 840
         assert app.default_video_timeout(10, 900) == 900
-        assert "时长严格为 20 秒" in app.build_video_prompt(V(prompt="x", seconds=20))
+        assert "duration strictly 20 seconds" in app.build_video_prompt(V(prompt="x", seconds=20))
         print("PASS: duration-aware tiered video timeouts (420s / 600s / 840s)")
 
         # 7. >20s Chinese speech triggers sandbox 10-15s segmentation + ffmpeg stitch instruction
@@ -96,20 +96,20 @@ def main():
             prompt='[镜头1｜0-5s] {品牌女声画外音用中文说：“下午茶怕买到放久发硬的糕点。”}\n[镜头6｜25-30s] {品牌女声画外音用中文说：“把热乎蓬松的咸甜带回家。”}',
             duration=30, aspect_ratio="9:16"
         ))
-        assert "长视频中文语音防乱码强制分段规范" in zh_30_vo and "15s+15s" in zh_30_vo
+        assert "Long-video speech segmentation rule" in zh_30_vo and "15s+15s" in zh_30_vo
         zh_15_vo = app.build_video_prompt(V(
             prompt='[镜头1｜0-5s] {旁白说：“十五秒短片直出即可。”}', duration=15, aspect_ratio="9:16"
         ))
-        assert "长视频中文语音防乱码强制分段规范" not in zh_15_vo
+        assert "Long-video speech segmentation rule" not in zh_15_vo
         zh_30_mute = app.build_video_prompt(V(
             prompt="【画面文字规则】画面里不要出现任何字幕、台词文字，台词只用声音说出来。\n航拍雪山云海日出延时摄影，全片无台词，画面中人物不出声，无说话口型，无对白",
             duration=30, aspect_ratio="16:9"
         ))
-        assert "长视频中文语音防乱码强制分段规范" not in zh_30_mute
+        assert "Long-video speech segmentation rule" not in zh_30_mute
         en_30 = app.build_video_prompt(V(
             prompt='Host says: "Welcome back to our 30 second product review!"', duration=30, aspect_ratio="16:9"
         ))
-        assert "长视频中文语音防乱码强制分段规范" not in en_30
+        assert "Long-video speech segmentation rule" not in en_30
         print("PASS: >20s Chinese speech sandbox segmentation rule (10-15s + ffmpeg stitch)")
 
 

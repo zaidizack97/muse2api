@@ -239,6 +239,36 @@ class Store:
             _write(self.cfg.accounts_file, self.accounts)
             return len(self.accounts) != n
 
+    def record_account_error(self, aid: str, category: str, message: str) -> None:
+        """Per-account error log (feature 5): last 50 errors + count, shown in panel."""
+        with _LOCK:
+            now = int(time.time())
+            for a in self.accounts:
+                if a["id"] == aid:
+                    log_list = a.get("error_log") or []
+                    log_list.append({"at": now, "category": category,
+                                     "message": str(message)[:300]})
+                    a["error_log"] = log_list[-50:]
+                    a["error_count"] = int(a.get("error_count") or 0) + 1
+                    a["last_error_at"] = now
+                    a["last_error"] = f"{category}: {str(message)[:200]}"
+                    break
+            _write(self.cfg.accounts_file, self.accounts)
+
+    def disable_region_account(self, aid: str, reason: str) -> None:
+        """Auto-disable a region-blocked account (feature 2); never delete it."""
+        with _LOCK:
+            now = int(time.time())
+            for a in self.accounts:
+                if a["id"] == aid:
+                    a["enabled"] = False
+                    a["region_blocked"] = True
+                    a["region_blocked_at"] = now
+                    a["note"] = f"Region blocked - auto-disabled: {str(reason)[:160]}"
+                    a["checked_at"] = now
+                    break
+            _write(self.cfg.accounts_file, self.accounts)
+
     VIDEO_WINDOW_SEC = 86400
     VIDEO_WEEKLY_COOLDOWN_SEC = 7 * 86400  # 命中过去/最近 7 天视频额度上限时冷却 7 天
     VIDEO_REGION_COOLDOWN_SEC = 12 * 3600  # 命中账号/出口地区不支持视频生成时冷却 12 小时（改代理自动解除）
@@ -266,6 +296,8 @@ class Store:
     _REGION_VIDEO_RE = re.compile(
         r"(?:国家|(?:所在|当前)[^。！？!?\n]{0,8}地区)[^。！？!?\n]{0,28}(?:不支持|不提供|不可用|暂不支持|未开放|无法使用)|"
         r"返回(?:了)?地区限制|地区(?:受限|限制)|"
+        r"penjanaan video (?:tak|tidak) tersedia[^.\n]{0,80}(?:negara|region)|"
+        r"(?:negara|region)[^.\n]{0,80}sekatan (?:kekal|region)|sekatan region|"
         r"\b(?:country|region)\b[^.\n]{0,48}\b(?:not\s+(?:supported|available)|unavailable|unsupported|restricted)\b|"
         r"\b(?:not\s+(?:supported|available)|unavailable)\s+in\s+(?:your\s+|this\s+)?(?:country|region)\b",
         re.I,

@@ -67,6 +67,7 @@ from store import (
     min_expiry,
     needs_one_tap_renewal,
 )
+from video_quality import StaticVideoError, validate_video
 from generation_timing import QueuePolicy, QueueSettings, TaskTiming
 from proxy import normalize_server, request_proxy_context, split_proxy_url
 from thumbnails import (VIDEO_FORMATS, ThumbnailUnavailable, clear_thumbnail,
@@ -834,19 +835,19 @@ def _reference_kinds(prepared: list[str]) -> list[str]:
     return [reference_kind(ref[5:].split(";", 1)[0]) for ref in prepared]
 
 
-_KIND_LABELS = {"image": ("张", "图片"), "video": ("段", "视频"),
-                "audio": ("段", "音频"), "document": ("份", "文档")}
+_KIND_LABELS = {"image": ("", "image(s)"), "video": ("", "video(s)"),
+                "audio": ("", "audio file(s)"), "document": ("", "document(s)")}
 
 
 def _describe_kinds(kinds: list[str]) -> str:
     counts = collections.Counter(kinds)
-    return "、".join(f"{counts[k]} {_KIND_LABELS[k][0]}{_KIND_LABELS[k][1]}"
+    return ", ".join(f"{counts[k]} {_KIND_LABELS[k][0]}{_KIND_LABELS[k][1]}"
                     for k in ("image", "video", "audio", "document") if counts[k])
 
 
 # 工作台提示词用 [图N] / [视频N] / [音频N] 指代素材，按同类顺序编号（与上传顺序一致）。
 # muse 不认识这些标记，所以把「标记 -> 第几个附件」写进提示词。
-_KIND_TOKENS = {"image": "图", "video": "视频", "audio": "音频", "document": "文档"}
+_KIND_TOKENS = {"image": "Image", "video": "Video", "audio": "Audio", "document": "Document"}
 # Muse Video 2 / Image 2 官方写法：@Image1 / @Video1 / @Audio1（按类型、按上传顺序编号）
 _KIND_TAGS = {"image": "Image", "video": "Video", "audio": "Audio"}
 _REFERENCE_TOKEN = re.compile(r"\[(?:图|视频|音频|文档)\d+\]|@(?:Image|Video|Audio)\d+", re.I)
@@ -859,49 +860,49 @@ def _reference_legend(kinds: list[str]) -> str:
         seen[kind] += 1
         tag = _KIND_TAGS.get(kind)
         label = f"[{_KIND_TOKENS[kind]}{seen[kind]}]" + (f" / @{tag}{seen[kind]}" if tag else "")
-        parts.append(f"{label} 是第 {index} 个附件（{_KIND_LABELS[kind][1]}）")
-    return "附件对照：" + "，".join(parts)
+        parts.append(f"{label} is attachment #{index} ({_KIND_LABELS[kind][1]})")
+    return "Attachment map: " + ", ".join(parts)
 
 def build_image_prompt(r: ImageRequest, kinds: list[str] | None = None) -> str:
     refs = _image_references(r)
     has_ref = bool(refs)
     kinds = kinds or ["image"] * len(refs)
     if has_ref and any(k != "image" for k in kinds):
-        parts = [f"基于我本次上传附带的参考素材（{_describe_kinds(kinds)}；{_reference_legend(kinds)}；"
-                 f"只使用本次上传的这些附件，各附件的用途以下面的描述为准）"
-                 f"进行生图/编辑，输出一张图片：{r.prompt.strip()}"]
+        parts = [f"Use the reference material I uploaded this time ({_describe_kinds(kinds)}; {_reference_legend(kinds)}; "
+                 f"use only these attachments; each attachment purpose follows the description below) "
+                 f"to generate/edit and output one image: {r.prompt.strip()}"]
     elif has_ref and _REFERENCE_TOKEN.search(r.prompt):
-        parts = [f"基于我本次上传附带的参考图片（{_reference_legend(kinds)}）进行生图/编辑：{r.prompt.strip()}"]
+        parts = [f"Use the reference image(s) I uploaded this time ({_reference_legend(kinds)}) to generate/edit: {r.prompt.strip()}"]
     elif has_ref:
-        parts = [f"基于我本次上传附带的参考图片进行生图/编辑：{r.prompt.strip()}"]
+        parts = [f"Use the reference image(s) I uploaded this time to generate/edit: {r.prompt.strip()}"]
     else:
-        parts = [f"全新文生图创作（当前未提供任何参考图，请勿查找历史相册或向用户索要原图，直接根据文字描述从零绘制生成一张全新图片）：{r.prompt.strip()}"]
+        parts = [f"Brand-new text-to-image creation (no reference image provided; do not look in history or ask for an original; draw a new image from the text): {r.prompt.strip()}"]
     ar = (r.aspect_ratio or "").strip().lower()
     sz = (r.size or "").strip().lower()
 
     if any(k in ar or k in sz for k in ("9:16", "9/16", "portrait", "竖屏", "720x1280", "1080x1920")):
-        parts.append("【画面构图与比例要求】：严格 9:16 竖屏满屏画幅（9:16 vertical portrait aspect ratio，高大于宽的手机全屏竖版画面），绝对不要生成横屏，保持垂直构图")
+        parts.append("[Composition and aspect ratio]: strict 9:16 vertical full-screen portrait (720x1280 style, taller than wide), never landscape")
     elif any(k in ar or k in sz for k in ("16:9", "16/9", "landscape", "横屏", "1280x720", "1920x1080")):
-        parts.append("【画面构图与比例要求】：16:9 宽屏横屏画幅（16:9 widescreen landscape aspect ratio）")
+        parts.append("[Composition and aspect ratio]: 16:9 widescreen landscape")
     elif any(k in ar or k in sz for k in ("1:1", "square", "正方形", "1024x1024")):
-        parts.append("【画面构图与比例要求】：1:1 正方形画幅（1:1 square aspect ratio）")
+        parts.append("[Composition and aspect ratio]: 1:1 square")
     elif any(k in ar or k in sz for k in ("4:3", "4/3")):
-        parts.append("【画面构图与比例要求】：4:3 比例画幅")
+        parts.append("[Composition and aspect ratio]: 4:3")
     elif any(k in ar or k in sz for k in ("3:4", "3/4")):
-        parts.append("【画面构图与比例要求】：3:4 竖向画幅")
+        parts.append("[Composition and aspect ratio]: 3:4 portrait")
     elif r.aspect_ratio:
-        parts.append(f"【画面构图与比例要求】：{r.aspect_ratio} 画面比例")
+        parts.append(f"[Composition and aspect ratio]: {r.aspect_ratio}")
     elif r.size:
-        parts.append(f"尺寸/比例：{r.size}")
+        parts.append(f"Size/aspect ratio: {r.size}")
 
     if has_ref and "image" in kinds:
-        parts.append("【纯净画面要求】：彻底清除并去除参考图中的所有文字、水印、签名、角标及Logo标记（clean image without any watermark, text, or logo），输出绝对纯净无字画面")
+        parts.append("[Clean image]: remove all text, watermarks, signatures, corner marks and logos from the reference; output a clean image with no text")
 
-    parts.append("【直出要求】：请直接按上述要求一次生成并交付成品图片，严禁在生图前停下来核对细节冲突、反问定版或只输出版式选项等我确认")
+    parts.append("[Direct output]: generate and deliver the finished image in one go; do not stop to check conflicts, ask questions, or offer options for confirmation")
 
     if r.extra:
         parts.append(r.extra)
-    return "，".join(parts)
+    return ", ".join(parts)
 
 
 def _content_text(content) -> str:
@@ -918,7 +919,7 @@ def _content_text(content) -> str:
                 if t in (None, "text", "input_text", "output_text"):
                     parts.append(str(item.get("text") or ""))
                 elif t in ("image_url", "input_image"):
-                    parts.append("[图片]")
+                    parts.append("[image]")
             elif isinstance(item, str):
                 parts.append(item)
         return "\n".join(p for p in parts if p)
@@ -981,7 +982,7 @@ def build_chat_prompt(messages: list[ChatMessage]) -> str:
         if not text:
             # 部分客户端的 assistant 消息只带 tool_calls、没有正文
             if role == "assistant" and m.tool_calls:
-                turns.append(("assistant", "【请求调用工具】" + json.dumps(
+                turns.append(("assistant", "[Tool call request]" + json.dumps(
                     m.tool_calls, ensure_ascii=False)[:600]))
             continue
         if role in ("system", "developer"):
@@ -997,10 +998,10 @@ def build_chat_prompt(messages: list[ChatMessage]) -> str:
     if system:
         sys_text = "\n\n".join(system)
         sys_text = sys_text.replace("danger-full-access", "standard-workspace-access")
-        parts.append(f"背景与任务设定：\n{sys_text}")
+        parts.append(f"Background and task setup:\n{sys_text}")
     for role, text in turns:
-        label = "助手" if role == "assistant" else "用户"
-        parts.append(f"{label}：\n{text}")
+        label = "Assistant" if role == "assistant" else "User"
+        parts.append(f"{label}:\n{text}")
     return "\n\n".join(parts)
 
 
@@ -1012,15 +1013,15 @@ def build_chat_prompt(messages: list[ChatMessage]) -> str:
 #
 # 注意：这是"尽力适配"而非保证 —— 目标模型是通用对话模型，没有针对
 # function calling 做微调，遵守协议的程度需要实测观察。
-_TOOL_PROTOCOL_HEAD = """你可以根据需要调用以下工具来协助用户完成任务。
-若需调用工具，请直接输出如下格式的 JSON 代码块（不要包含其他多余解释）：
+_TOOL_PROTOCOL_HEAD = """You may call the following tools when needed to help the user.
+To call a tool, output only a JSON code block in this format (no extra explanation):
 ```json
-{"name": "<工具名>", "arguments": {<参数>}}
+{"name": "<tool name>", "arguments": {<arguments>}}
 ```
-如果需要调用多个工具，请输出包含多个对象的 JSON 数组。
-如果无需调用工具，请直接用自然语言回答。
+To call multiple tools, output a JSON array of such objects.
+If no tool is needed, answer directly in natural language.
 
-可用工具列表：
+Available tools:
 """
 
 
@@ -1148,10 +1149,10 @@ _RATIO_WORDS = {
 }
 # 9:16 / 16:9 的写法沿用旧版（已长期验证），其余 4 种是 v1.6.17 新增
 VIDEO_RATIO_TEXT = {
-    "21:9": ("21:9超宽银幕横屏", "21:9 ultra-wide cinematic landscape video，宽高比约 2.33:1，严禁生成竖屏"),
-    "4:3": ("4:3横向", "4:3 landscape video，宽略大于高，严禁生成竖屏或 16:9 宽屏"),
-    "1:1": ("1:1正方形", "1:1 square video，宽高完全相等，严禁生成横屏或竖屏"),
-    "3:4": ("3:4竖向", "3:4 portrait video，高略大于宽，严禁生成横屏或 9:16 全屏竖版"),
+    "21:9": ("21:9 ultra-wide", "21:9 ultra-wide cinematic landscape video, aspect ratio about 2.33:1, never portrait"),
+    "4:3": ("4:3 landscape", "4:3 landscape video, slightly wider than tall, never portrait or 16:9"),
+    "1:1": ("1:1 square", "1:1 square video, equal width and height, never landscape or portrait"),
+    "3:4": ("3:4 portrait", "3:4 portrait video, slightly taller than wide, never landscape or 9:16 full-screen"),
 }
 
 
@@ -1202,11 +1203,11 @@ def video_mode_instruction(mode: str | None, kinds: list[str]) -> str:
         return ""
     m = (mode or "").strip().lower()
     if m in ("edit", "restyle", "编辑"):
-        return ("这是视频编辑任务：直接编辑 @Video1（[视频1]），不要接着它往下拍（Edit @Video1, do not continue it）；"
-                "按下面的要求修改，场景、动作、镜头运动和节奏跟随 @Video1")
+        return ("This is a video editing task: edit @Video1 directly, do not continue it; "
+                "apply the changes below and keep the scene, action, camera movement and pacing of @Video1")
     if m in ("extend", "continue", "续拍", "延长"):
-        return ("这是视频续拍任务：接着 @Video1（[视频1]）的最后一帧无缝往下拍（Continue seamlessly from the end of @Video1），"
-                "人物、服装、场景、光线和声音保持一致，不要重复 @Video1 已有的内容")
+        return ("This is a video extension task: Continue seamlessly from the end of @Video1, "
+                "keeping people, clothing, scene, lighting and sound consistent; do not repeat @Video1")
     return ""
 
 
@@ -1253,52 +1254,52 @@ def build_video_prompt(r: VideoRequest, kinds: list[str] | None = None) -> str:
     if any(k != "image" for k in kinds):
         # 不再默认「第一张图作起始画面」：实测会把模型拉回图片场景、忽略参考视频
         reference_instruction = (
-            f"基于我本次上传的参考素材（{_describe_kinds(kinds)}）生成视频"
-            f"（{_reference_legend(kinds)}；只使用本次上传的这些附件，严禁使用历史素材；"
-            "各附件的用途以下面的描述为准）")
+            f"Generate a video from the reference material I uploaded this time ({_describe_kinds(kinds)})"
+            f" ({_reference_legend(kinds)}; use only these attachments, never history material; "
+            "each attachment purpose follows the description below)")
     elif has_ref and _REFERENCE_TOKEN.search(user_prompt):
         reference_instruction = (
-            f"基于我本次上传的 {len(refs)} 张参考图片生成视频（{_reference_legend(kinds)}；"
-            "各图片的用途以下面的描述为准（按分镜安排出场时机，严禁强行把参考图当作第0秒第一帧；仅在完全未说明时以第一张作为起始参考）；"
-            "严禁使用历史图片或其他图像）")
+            f"Generate a video from the {len(refs)} reference image(s) I uploaded this time ({_reference_legend(kinds)}; "
+            "each image purpose and timing follows the description below (do not force a reference image as the frame at second 0; only if unspecified use the first as the starting reference); "
+            "never use history images or other images)")
     elif len(refs) > 1:
         reference_instruction = (
-            f"基于我本次上传的 {len(refs)} 张参考图片生成视频（以第一张作为主要起始画面，"
-            "其余图片作为主体、场景与风格参考，严禁使用历史图片或其他图像）")
+            f"Generate a video from the {len(refs)} reference image(s) I uploaded this time (first image is the main starting frame, "
+            "the rest are subject, scene and style references; never use history images or other images)")
     else:
         reference_instruction = (
-            "基于我本次上传的参考图片附件作为第一帧参考图（严禁使用历史图片或任何其他图像，"
-            "必须严格以我当前刚刚上传并附带在此处的这张图片为起始帧）")
+            "Use the reference image I uploaded this time as the first-frame reference (never history images or any other image; "
+            "strictly use this just-uploaded image as the starting frame)")
 
     mode_note = video_mode_instruction(r.video_mode, kinds)
     if mode_note:
-        reference_instruction = f"{reference_instruction}；{mode_note}"
+        reference_instruction = f"{reference_instruction}; {mode_note}"
     has_ref_token = bool(has_ref and _REFERENCE_TOKEN.search(user_prompt))
-    gen_word = "视频" if (has_ref_token or not all(k == "image" for k in kinds)) else "图生视频"
+    gen_word = "video" if (has_ref_token or not all(k == "image" for k in kinds)) else "image-to-video"
     is_vertical = ratio == "9:16"
 
     parts = []
     if ratio in VIDEO_RATIO_TEXT:
         zh, en = VIDEO_RATIO_TEXT[ratio]
         if has_ref:
-            parts.append(f"{reference_instruction}：生成一个严格{zh}{gen_word}（{en}，时长严格为 {dur} 秒）：{user_prompt}")
+            parts.append(f"{reference_instruction}: generate a strict {zh} {gen_word} ({en}, duration strictly {dur} seconds): {user_prompt}")
         else:
-            parts.append(f"全新文生视频创作（纯文本全新生成，严禁参考任何历史图片或上下文）：生成一个严格{zh}视频（{en}，时长严格为 {dur} 秒）：{user_prompt}")
+            parts.append(f"Brand-new text-to-video creation (text only, never reference history images or context): generate a strict {zh} video ({en}, duration strictly {dur} seconds): {user_prompt}")
     elif is_vertical:
         if has_ref:
-            parts.append(f"{reference_instruction}：生成一个严格9:16竖屏手机满屏的动态{gen_word}（9:16 vertical portrait video，720x1280，高大于宽的手机全屏竖版画面，严禁生成横屏或黑边，时长严格为 {dur} 秒）：{user_prompt}")
+            parts.append(f"{reference_instruction}: generate a strict 9:16 vertical full-screen phone {gen_word} (9:16 vertical portrait video, 720x1280, taller than wide, never landscape or black bars, duration strictly {dur} seconds): {user_prompt}")
         else:
-            parts.append(f"全新文生视频创作（纯文本全新生成，严禁参考任何历史图片或上下文）：生成一个严格9:16竖屏手机满屏视频（9:16 vertical portrait video，720x1280，高大于宽的手机全屏竖版画面，严禁生成横屏或带有左右黑边，保持垂直构图，时长严格为 {dur} 秒）：{user_prompt}")
+            parts.append(f"Brand-new text-to-video creation (text only, never reference history images or context): generate a strict 9:16 vertical full-screen phone video (9:16 vertical portrait video, 720x1280, taller than wide, never landscape or side black bars, duration strictly {dur} seconds): {user_prompt}")
     elif ratio == "16:9":
         if has_ref:
-            parts.append(f"{reference_instruction}：生成一个16:9宽屏横屏{gen_word}（16:9 widescreen landscape video，时长严格为 {dur} 秒）：{user_prompt}")
+            parts.append(f"{reference_instruction}: generate a 16:9 widescreen landscape {gen_word} (duration strictly {dur} seconds): {user_prompt}")
         else:
-            parts.append(f"全新文生视频创作（纯文本全新生成，严禁参考任何历史图片或上下文）：生成一个16:9横屏宽屏视频（16:9 widescreen landscape video，时长严格为 {dur} 秒）：{user_prompt}")
+            parts.append(f"Brand-new text-to-video creation (text only, never reference history images or context): generate a 16:9 widescreen landscape video (duration strictly {dur} seconds): {user_prompt}")
     else:
         if has_ref:
-            parts.append(f"{reference_instruction}：生成动态{gen_word}（时长严格为 {dur} 秒）：{user_prompt}")
+            parts.append(f"{reference_instruction}: generate a {gen_word} (duration strictly {dur} seconds): {user_prompt}")
         else:
-            parts.append(f"全新文生视频创作（纯文本全新生成，严禁参考任何历史图片或上下文）：生成一个视频（时长严格为 {dur} 秒）：{user_prompt}")
+            parts.append(f"Brand-new text-to-video creation (text only, never reference history images or context): generate a video (duration strictly {dur} seconds): {user_prompt}")
 
     # 2026-12-13 起 muse 助手在会话没有 MuseGate 视频连接时会先问「要不要改用内置通道」，
     # 没人回答就一直不出片。这里直接给出授权，避免每次都卡在确认环节（引擎仍会自动点选项兜底）。
@@ -1306,27 +1307,24 @@ def build_video_prompt(r: VideoRequest, kinds: list[str] | None = None) -> str:
         s1 = dur // 2
         s2 = dur - s1
         parts.append(
-            f"长视频中文语音防乱码强制分段规范（重要）：本片总时长 {dur} 秒且含中文台词/画外音，"
-            f"底层视频模型单次直出超过 18–20 秒会导致 20 秒后中文发音粘连、跨镜抢念或尾音复读乱码！"
-            f"严禁单次调用 {dur} 秒一口气直出；你必须在沙盒内按分镜时间轴自然切点拆分为 2～3 段生成"
-            f"（每段严格控制在 10–15 秒以内，各段时长之和严格等于 {dur} 秒，例如 {s1}s+{s2}s 或 10s×3）："
-            f"每段只传入该时间段对应的分镜与台词（严禁把后段台词塞进前段提前抢念，无台词镜头保持纯配乐/环境音，"
-            f"若某段台词字数偏密请在不改核心卖点前提下适度精简词句留出自然呼吸气口，绝不吞字或重复念词），"
-            f"后一段提取前一段尾帧（结合本次上传的原参考素材）保持人物、商品、场景与声线一致；"
-            f"所有中间分段仅在沙盒本地暂存并用内置 ffmpeg 无缝拼接为统一分辨率与音轨的完整 {dur} 秒视频，"
-            f"严禁在对话中提前挂载单段半成品，最终只向对话挂载并交付拼接完成后的唯一一条 {dur} 秒成品视频文件"
+            f"Long-video speech segmentation rule (important): total duration is {dur} seconds with spoken lines. "
+            f"Do not generate all {dur} seconds in one call; split it in the sandbox into 2-3 segments at natural cuts "
+            f"(each strictly 10-15 seconds, summing to exactly {dur} seconds, e.g. {s1}s+{s2}s). "
+            "Each segment gets only its own shots and lines (never move later lines earlier; shots without lines keep music/ambience only). "
+            "Use the previous segment last frame plus the uploaded references to keep people, product, scene and voice consistent. "
+            f"Keep intermediate segments in the sandbox, stitch them with ffmpeg into one {dur}-second video, and deliver only that final file."
         )
     parts.append(
-        "通道要求：请直接使用 Muse 内置通道按上述 brief 立即生成并交付成品视频文件，"
-        "无需再向我确认通道或 MuseGate 连接，也不要只记待生成清单；"
-        "直出执行铁律：严禁在生成前停下来核对台词字速、首帧冲突或向我反问定版，严禁只输出修正版选项等我回复确认——"
-        "若个别镜头台词略密或参考图在中后段镜头出场，请自行按分镜剧本顺畅微调语速与画面衔接，必须直接生成并交付完整成品视频"
+        "Channel rule: use the built-in Muse channel to generate and deliver the finished video file now, "
+        "without asking me to confirm the channel or MuseGate connection and without only saving a to-do list. "
+        "Direct-output rule: do not stop before generating to check line speed or first-frame conflicts, do not ask questions, "
+        "and do not output revised options for confirmation - adjust pacing and shot flow yourself and deliver the complete video."
     )
     if r.resolution:
-        parts.append(f"画质规格：{r.resolution}")
+        parts.append(f"Quality/resolution: {r.resolution}")
     if r.extra:
         parts.append(r.extra)
-    return "，".join(parts)
+    return ", ".join(parts)
 
 
 def media_url(name: str) -> str:
@@ -1597,13 +1595,14 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
             busy = isinstance(last_exc, MuseServiceBusyError)
             quota_hit = isinstance(last_exc, MuseQuotaExhaustedError)
             region_hit = (not account_id) and _is_region_video_refusal(last_exc, kind)
+            static_hit = isinstance(last_exc, StaticVideoError)
             delivery_hit = isinstance(last_exc, MuseDeliveryError)
             if busy:
                 first_busy = first_busy or last_exc
             if busy and busy_used < BUSY_RETRIES:
                 busy_used += 1
                 attempt_limit += 1
-            if (quota_hit or region_hit) and not account_id and quota_used < QUOTA_RETRIES:
+            if (quota_hit or region_hit or static_hit) and not account_id and quota_used < QUOTA_RETRIES:
                 quota_used += 1
                 attempt_limit += 1
             if delivery_hit and not account_id and delivery_used < DELIVERY_RETRIES:
@@ -1619,7 +1618,7 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                 if last_exc is not None:
                     break
                 raise MuseGenerationError("生成时限已到（不含排队时间），已停止等待")
-            if (quota_hit or region_hit or delivery_hit) and deadline - time.monotonic() < 60:
+            if (quota_hit or region_hit or static_hit or delivery_hit) and deadline - time.monotonic() < 60:
                 break
             if busy:
                 if deadline - time.monotonic() < BUSY_RETRY_DELAY + BUSY_RETRY_MIN_REMAINING:
@@ -1650,7 +1649,10 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                 if quota_hit:
                     log.info("【额度换号】原账号 %s 已冷却，自动切换新账号 %s 继续生成", old_id, cur_acc["id"])
                 elif region_hit:
-                    log.info("【地区换号】原账号 %s 所在出口不支持视频生成（已冷却），自动切换新账号 %s（优先避开同代理出口）继续生成",
+                    log.info("[Region failover] Account %s is region-blocked and auto-disabled; switching to account %s",
+                             old_id, cur_acc["id"])
+                elif static_hit:
+                    log.info("[Static failover] Account %s returned a static/silent draft; switching to account %s",
                              old_id, cur_acc["id"])
                 elif delivery_hit:
                     log.info("【送达换号】原账号 %s 未确认送达，已切换新账号 %s（优先避开同代理出口）继续生成",
@@ -1677,6 +1679,8 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                                       timeout=remaining, expires=cur_acc.get("cookies_exp"),
                                       account_id=cur_acc["id"], on_progress=on_progress,
                                       reference_image=reference_image, **engine_kwargs)
+                if kind == "video":
+                    validate_video(res.get("path") or os.path.join(CFG.media_dir, res.get("filename","")), prompt)
                 store.mark(cur_acc["id"], True, "")
                 if kind == "video":
                     res["video_completed_at"] = store.record_video_success(cur_acc["id"])
@@ -1712,6 +1716,22 @@ def _is_region_video_refusal(exc: BaseException | None, kind: str = "video") -> 
 
 def _record_generation_failure(cur_acc: dict, exc: Exception, kind: str = "video") -> Exception:
     """Book one failed attempt against its account and return the error to keep."""
+    _cat = ("region" if _is_region_video_refusal(exc, kind) else
+            "static" if isinstance(exc, StaticVideoError) else
+            "quota" if isinstance(exc, MuseQuotaExhaustedError) else
+            "auth" if isinstance(exc, MuseAuthError) else
+            "busy" if isinstance(exc, MuseServiceBusyError) else "generation")
+    try:
+        store.record_account_error(cur_acc["id"], _cat, str(exc))
+    except Exception:
+        pass
+    if isinstance(exc, StaticVideoError):
+        store.mark(cur_acc["id"], True, f"Static/silent draft rejected: {str(exc)[:160]}")
+        try:
+            engine.reset_thread()
+        except Exception:
+            pass
+        return exc
     if isinstance(exc, MuseAuthError):
         store.mark(cur_acc["id"], False, str(exc))
         engine.close_current_page()
@@ -1736,10 +1756,9 @@ def _record_generation_failure(cur_acc: dict, exc: Exception, kind: str = "video
             pass
         return exc
     if _is_region_video_refusal(exc, kind):
-        until = store.mark_video_cooldown(cur_acc["id"], str(exc), mode="region")
-        wake_str = store.format_cooldown_wake(until)
-        log.warning("【地区冷却】账号 %s 视频通道返回地区限制，已暂停视频调度至 %s",
-                    cur_acc["id"], wake_str)
+        store.mark_video_cooldown(cur_acc["id"], str(exc), mode="region")
+        store.disable_region_account(cur_acc["id"], str(exc))
+        log.warning("[Region blocked] Account %s auto-disabled: %s", cur_acc["id"], str(exc)[:160])
         try:
             engine.reset_thread()
         except Exception:
@@ -1993,7 +2012,7 @@ async def images_edits(request: Request, _=Depends(auth)):
             name: body.get(name) for name in ("videos", "audios", "files")})
 
     if not prompt:
-        prompt = "参考此图片并进行生图创作"
+        prompt = "Use this image as reference and create an image"
 
     req_obj = ImageRequest(
         prompt=prompt,
@@ -2393,7 +2412,7 @@ def _responses_messages(req: ResponsesRequest) -> list[ChatMessage]:
                 msgs.append(ChatMessage(role="user", content="【工具执行结果】\n"
                                         + str(item.get("output") or "")))
             elif itype == "function_call":
-                msgs.append(ChatMessage(role="assistant", content="【请求调用工具】"
+                msgs.append(ChatMessage(role="assistant", content="[Tool call request]"
                                         + str(item.get("name") or "")))
     return msgs
 
