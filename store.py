@@ -721,6 +721,27 @@ class Store:
                     return a
         return None
 
+    def set_all_enabled(self, enabled: bool) -> dict:
+        """Enable or disable every account at once, persisted in one write.
+
+        Used from the panel before checking accounts one by one: disable all,
+        enable a single account for its check, then enable all again.
+        Returns total / changed / enabled counts so the panel can confirm.
+        """
+        with _LOCK:
+            changed = 0
+            for a in self.accounts:
+                if bool(a.get("enabled", True)) != bool(enabled):
+                    a["enabled"] = bool(enabled)
+                    changed += 1
+            if changed:
+                _write(self.cfg.accounts_file, self.accounts)
+            return {
+                "total": len(self.accounts),
+                "changed": changed,
+                "enabled": sum(1 for a in self.accounts if a.get("enabled", True)),
+            }
+
     def stats(self) -> dict:
         with _LOCK:
             now = int(time.time())

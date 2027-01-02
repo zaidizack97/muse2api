@@ -167,6 +167,12 @@ async function togglePauseJobs(){
   try{ const d=await api(jobsPaused?'/admin/jobs/resume':'/admin/jobs/pause',{method:'POST'}); jobsPaused=!!d.jobs_paused; renderPauseButton(); toast(jobsPaused?'All jobs paused':'Jobs resumed','ok'); }
   catch(e){ toast(e.message,'bad'); }
 }
+async function setAllAccounts(enabled){
+  if(!confirm(enabled?'Enable ALL accounts?':'Disable ALL accounts? Jobs will have no account until you enable some again.')) return;
+  try{ const d=await api(enabled?'/admin/accounts/enable-all':'/admin/accounts/disable-all',{method:'POST'});
+    toast(`${enabled?'Enabled':'Disabled'} ${d.changed} of ${d.total} accounts (${d.enabled} enabled now)`,'ok'); refreshAll(); }
+  catch(e){ toast(e.message,'bad'); }
+}
 async function downloadBackup(){
   try{ const r=await fetch('/admin/backup/export',{headers:{Authorization:'Bearer '+KEY}}); if(!r.ok) throw new Error('Backup failed '+r.status);
     const blob=await r.blob(); const a=document.createElement('a'); a.href=URL.createObjectURL(blob);

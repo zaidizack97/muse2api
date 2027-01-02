@@ -28,6 +28,8 @@
       <span class="pill" id="pAcc"><span class="led"></span>账号 <b>—</b></span>
       <span class="pill" id="pBr"><span class="led"></span>浏览器 <b>—</b></span>
       <button class="ghost mini" id="btnPauseJobs" onclick="togglePauseJobs()" title="Pause or resume all generation jobs">Pause Jobs</button>
+      <button class="ghost mini" onclick="setAllAccounts(false)" title="Disable every account at once, for checking accounts one by one">Disable All</button>
+      <button class="ghost mini" onclick="setAllAccounts(true)" title="Enable every account at once">Enable All</button>
       <button class="ghost mini" onclick="downloadBackup()" title="Download portable account backup (contains cookies, keep private)">Backup</button>
       <button class="ghost mini" onclick="document.getElementById('restoreFile').click()" title="Restore accounts from a backup file">Restore</button>
       <input type="file" id="restoreFile" accept=".json,application/json" style="display:none" onchange="restoreBackup(this)">

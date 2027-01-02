@@ -2818,6 +2818,24 @@ def pause_jobs(_=Depends(auth)):
 def resume_jobs(_=Depends(auth)):
     return {"jobs_paused": _set_jobs_paused(False)}
 
+@app.post("/admin/accounts/disable-all")
+def disable_all_accounts(_=Depends(auth)):
+    """Disable every account at once (panel button, for one-by-one checks)."""
+    with ACCOUNT_POOL.cond:
+        result = store.set_all_enabled(False)
+        ACCOUNT_POOL.cond.notify_all()
+    log.warning("[Accounts] DISABLE ALL from panel: %s", result)
+    return result
+
+@app.post("/admin/accounts/enable-all")
+def enable_all_accounts(_=Depends(auth)):
+    """Enable every account at once (panel button, after one-by-one checks)."""
+    with ACCOUNT_POOL.cond:
+        result = store.set_all_enabled(True)
+        ACCOUNT_POOL.cond.notify_all()
+    log.warning("[Accounts] ENABLE ALL from panel: %s", result)
+    return result
+
 @app.get("/admin/backup/export")
 def export_backup(_=Depends(auth)):
     """Portable account backup download (contains cookies - keep private)."""
